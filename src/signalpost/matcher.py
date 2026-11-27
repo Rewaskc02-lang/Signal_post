@@ -16,7 +16,7 @@ from signalpost.extractors.brreg_regnskap import extract_regnskap_facts
 from signalpost.extractors.brreg_roller import extract_roller_facts
 from signalpost.extractors.public_activity import extract_registry_public_activity
 from signalpost.extractors.website_enrichment import (
-    enrich_from_website,
+    discover_website_candidates,
     enrich_from_website_with_status,
 )
 from signalpost.models import CompanyFact, CompanyProfile
@@ -184,20 +184,40 @@ async def build_profile(
 
         if enable_website_enrichment:
             website_val = next((f.value for f in enhet_facts if f.field_name == "website"), None)
+            email_val = next((f.value for f in enhet_facts if f.field_name == "email"), None)
+            address_val = next((f.value for f in enhet_facts if f.field_name == "business_address"), None)
             legal_name_val = next((f.value for f in enhet_facts if f.field_name == "legal_name"), "")
             org_form_val = next((str(f.value) for f in enhet_facts if f.field_name in {"org_form_code", "org_form_description"}), "")
 
-            if website_val and isinstance(website_val, str):
-                enrichment_facts, web_status = await enrich_from_website_with_status(
-                    website_url=website_val,
-                    orgnr=cleaned_orgnr,
-                    legal_name=legal_name_val,
-                    client=brreg_client._client,
-                    brreg_client=brreg_client,
-                    org_form=org_form_val,
-                )
+            candidates = discover_website_candidates(
+                str(website_val) if website_val else None,
+                str(email_val) if email_val else None,
+            )
+            # A registry homepage is a discovery hint, not proof that the live
+            # domain still belongs to this entity. Publish it only after the
+            # page passes the exact-company verification gate below.
+            all_facts = [fact for fact in all_facts if fact.field_name != "website"]
+            if candidates:
+                web_status = "missing"
+                for candidate in candidates:
+                    enrichment_facts, candidate_status = await enrich_from_website_with_status(
+                        website_url=candidate,
+                        orgnr=cleaned_orgnr,
+                        legal_name=str(legal_name_val),
+                        client=brreg_client._client,
+                        brreg_client=brreg_client,
+                        org_form=org_form_val,
+                        registered_address=address_val if isinstance(address_val, dict) else None,
+                    )
+                    if enrichment_facts:
+                        all_facts.extend(enrichment_facts)
+                        web_status = "available"
+                        break
+                    if candidate_status == "blocked":
+                        web_status = "blocked"
+                    elif candidate_status == "ambiguous" and web_status != "blocked":
+                        web_status = "ambiguous"
                 source_statuses["website"] = web_status
-                all_facts.extend(enrichment_facts)
             else:
                 source_statuses["website"] = "missing"
         else:

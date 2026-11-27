@@ -87,11 +87,11 @@ Emits exactly one terminal envelope JSON object per supplied organisation number
 1. **Brønnøysundregistrene (Enhetsregisteret, Regnskapsregisteret, Roller)**:
    - Official Norwegian Government business register made available under the Norwegian Licence for Open Government Data (NLOD / CC BY 4.0). Completely public and free.
 2. **Company Primary Websites (Secondary Source)**:
-   - Each company's registered `hjemmeside` URL (from Brreg) is fetched directly (1 HTTP GET per company). Identity is verified by matching the organisation number or registered legal name in the live page content. Verified pages produce external claims (`website`, `website_title`, `website_description`, `contact_email`, `contact_phone`, `investor_url`, `careers_url`, `latest_news_title`) with byte-level SHA-256 content hash and full response body retained in `source_snapshots`.
+   - Signalpost fetches at most one first-party candidate per company: the registered `hjemmeside`, or the domain of the registered business email when no homepage exists. Generic mailbox providers are rejected. The live page must match the organisation number, exact legal name, or registered street plus postal code before any web claim is published. Verified pages produce external claims (`website`, `website_title`, `website_description`, `contact_email`, `contact_phone`, `investor_url`, `careers_url`, `latest_news_title`) with byte-level SHA-256 content hash and full response body retained in `source_snapshots`.
 
 ---
 
 ## Known Limitations
 1. **Newly Registered Entities**: Companies registered in the current fiscal year have not yet filed annual accounts in `Regnskapsregisteret` (the client handles 404 gracefully and marks module `not_available`).
 2. **Specialized Financial Entities**: Banks and select state entities file financial accounts under specialized statutory accounting schemes where standard Regnskapsregisteret endpoints may return 404/500 (handled gracefully without halting profile generation).
-3. **Secondary Website Coverage**: If a company's website is protected by Cloudflare JS challenges or does not publish its orgnr/imprint, the anti-hallucination gate intentionally marks module `ambiguous` with 0 secondary claims to eliminate hallucination risk.
+3. **Secondary Website Coverage**: If the first-party candidate is protected by a JS challenge or publishes none of the accepted identity proofs, the anti-hallucination gate marks the module `ambiguous` with zero secondary claims.

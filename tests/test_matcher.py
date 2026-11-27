@@ -184,8 +184,43 @@ async def test_build_profile_unverified_website_yields_zero_enrichment(test_sett
         )
 
     # NO website facts should be added because identity verification failed
+    assert not any(f.field_name == "website" for f in profile.facts)
     assert not any(f.field_name == "website_description" for f in profile.facts)
     assert not any(f.confidence == "unverified_secondary" for f in profile.facts)
+
+
+@pytest.mark.asyncio
+async def test_build_profile_discovers_verified_site_from_registry_email(test_settings: Settings) -> None:
+    orgnr = "923609016"
+    enhet_payload = {
+        "organisasjonsnummer": orgnr,
+        "navn": "EQUINOR ASA",
+        "epost": "post@equinor.com",
+        "forretningsadresse": {
+            "adresse": ["Forusbeen 50"],
+            "postnummer": "4035",
+            "poststed": "STAVANGER",
+        },
+    }
+    website_html = "<html><body><footer>Org.nr 923 609 016</footer></body></html>"
+
+    with respx.mock(assert_all_called=False) as respx_mock:
+        respx_mock.get(f"{test_settings.brreg_enhet_base_url}/{orgnr}").respond(
+            status_code=200, json=enhet_payload
+        )
+        respx_mock.get(f"{test_settings.brreg_regnskap_base_url}/{orgnr}").respond(status_code=404)
+        respx_mock.get("https://equinor.com").respond(
+            status_code=200,
+            text=website_html,
+            headers={"content-type": "text/html"},
+        )
+
+        profile = await build_profile(orgnr, enable_website_enrichment=True, settings=test_settings)
+
+    website = next(f for f in profile.facts if f.field_name == "website")
+    assert website.value == "equinor.com"
+    assert website.source_name == "Company Website"
+    assert profile.source_statuses["website"] == "available"
 
 
 @pytest.mark.asyncio

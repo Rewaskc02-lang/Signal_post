@@ -4,9 +4,52 @@ import pytest
 import respx
 
 from signalpost.extractors.website_enrichment import (
+    discover_website_candidates,
     enrich_from_website,
     is_identity_verified_on_page,
 )
+
+
+def test_discover_website_candidates_prefers_registry_then_email_domain() -> None:
+    assert discover_website_candidates(
+        registry_website="www.example.no",
+        registry_email="post@example.no",
+    ) == ["https://www.example.no"]
+
+
+def test_discover_website_candidates_rejects_mail_providers_and_bad_addresses() -> None:
+    assert discover_website_candidates(None, "owner@gmail.com") == []
+    assert discover_website_candidates(None, "not-an-email") == []
+    assert discover_website_candidates(None, "post@kommune.no") == []
+
+
+def test_identity_can_be_verified_by_registered_address() -> None:
+    address = {
+        "street": "Dronning Eufemias gate 16",
+        "postal_code": "0191",
+        "city": "Oslo",
+    }
+    page = "<footer>Dronning Eufemias gate 16, 0191 Oslo</footer>"
+    assert is_identity_verified_on_page(
+        page,
+        "923609016",
+        "EQUINOR ASA",
+        registered_address=address,
+    )
+
+
+def test_identity_rejects_address_with_only_city_or_postcode() -> None:
+    address = {
+        "street": "Dronning Eufemias gate 16",
+        "postal_code": "0191",
+        "city": "Oslo",
+    }
+    assert not is_identity_verified_on_page(
+        "We serve customers throughout 0191 Oslo.",
+        "923609016",
+        "EQUINOR ASA",
+        registered_address=address,
+    )
 
 
 def test_is_identity_verified_on_page() -> None:

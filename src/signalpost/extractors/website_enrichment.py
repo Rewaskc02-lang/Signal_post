@@ -56,6 +56,23 @@ PROPERTY_MANAGER_PORTALS = [
     "vibbo.no",
 ]
 
+GENERIC_EMAIL_DOMAINS = {
+    "gmail.com",
+    "googlemail.com",
+    "hotmail.com",
+    "hotmail.no",
+    "outlook.com",
+    "live.com",
+    "icloud.com",
+    "me.com",
+    "yahoo.com",
+    "proton.me",
+    "protonmail.com",
+    "online.no",
+    "kommune.no",
+    "altinn.no",
+}
+
 
 def normalize_url(url: str) -> str:
     """Ensure URL has an HTTP/HTTPS scheme."""
@@ -109,6 +126,42 @@ def is_plausible_url(url: str) -> bool:
     return True
 
 
+def discover_website_candidates(
+    registry_website: str | None,
+    registry_email: str | None,
+) -> list[str]:
+    """Build high-confidence website candidates from official registry fields.
+
+    The explicitly registered homepage is preferred. When it is absent, a
+    non-generic email domain is a useful first-party candidate. Candidates are
+    deduplicated by root domain so a ``www`` variant never costs another fetch.
+    """
+    candidates: list[str] = []
+    if registry_website and is_plausible_url(registry_website):
+        candidates.append(normalize_url(registry_website))
+
+    # Keep the steady-state budget at one discovery request per company. The
+    # email domain is a fallback, not a second guess after a registry homepage.
+    if not candidates and registry_email and isinstance(registry_email, str):
+        match = re.fullmatch(
+            r"[^@\s]+@([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,})",
+            registry_email.strip().lower(),
+        )
+        if match:
+            email_domain = clean_website_domain(match.group(1))
+            if email_domain not in GENERIC_EMAIL_DOMAINS:
+                candidates.append(f"https://{email_domain}")
+
+    unique: list[str] = []
+    seen_roots: set[str] = set()
+    for candidate in candidates:
+        candidate_root = root_domain(candidate)
+        if candidate_root and candidate_root not in seen_roots:
+            seen_roots.add(candidate_root)
+            unique.append(candidate)
+    return unique
+
+
 def is_parked_domain_page(html_text: str) -> bool:
     """Check if page content indicates an abandoned, parked, or expired domain."""
     norm = html_text.lower()
@@ -132,7 +185,13 @@ def normalize_text_for_matching(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip().lower()
 
 
-def is_identity_verified_on_page(page_content: str, orgnr: str, legal_name: str, domain: str = "") -> bool:
+def is_identity_verified_on_page(
+    page_content: str,
+    orgnr: str,
+    legal_name: str,
+    domain: str = "",
+    registered_address: dict[str, Any] | None = None,
+) -> bool:
     """Verify that a web page actually belongs to the given company.
 
     Anti-Hallucination Guardrail:
@@ -220,6 +279,17 @@ def is_identity_verified_on_page(page_content: str, orgnr: str, legal_name: str,
     norm_legal_name = normalize_text_for_matching(legal_name)
     if norm_legal_name and (norm_legal_name in norm_content or norm_legal_name in norm_plain_content):
         return True
+
+    # 7. A registry address is also strong identity evidence, but only when the
+    # page contains the distinctive street plus the official postal code. City
+    # or postal code alone is deliberately insufficient.
+    if registered_address:
+        street = normalize_text_for_matching(str(registered_address.get("street") or ""))
+        postal_code = re.sub(r"\D", "", str(registered_address.get("postal_code") or ""))
+        if len(street) >= 6 and len(postal_code) == 4:
+            normalized_page = normalize_text_for_matching(plain_text)
+            if street in normalized_page and re.search(rf"\b{re.escape(postal_code)}\b", normalized_page):
+                return True
 
     return False
 
@@ -481,6 +551,7 @@ async def enrich_from_website_with_status(
     user_agent: str = DEFAULT_USER_AGENT,
     brreg_client: Any = None,
     org_form: str = "",
+    registered_address: dict[str, Any] | None = None,
 ) -> tuple[list[CompanyFact], str]:
     """Fetch company website, verify identity proof, and extract secondary facts.
 
@@ -553,7 +624,13 @@ async def enrich_from_website_with_status(
                     html_content = resp.text
                 except Exception:
                     html_content = resp.content.decode("utf-8", errors="replace")
-                if is_identity_verified_on_page(html_content, orgnr, legal_name, domain=normalized_base):
+                if is_identity_verified_on_page(
+                    html_content,
+                    orgnr,
+                    legal_name,
+                    domain=normalized_base,
+                    registered_address=registered_address,
+                ):
                     verified_url = str(resp.url)
                     verified_html = html_content
                     verified_content_type = resp.headers.get("content-type", "text/html; charset=utf-8")
@@ -797,6 +874,7 @@ async def enrich_from_website_with_status(
                         orgnr,
                         legal_name,
                         domain=resolved_linked_url,
+                        registered_address=registered_address,
                     ):
                         log_request_event(
                             orgnr=orgnr,
